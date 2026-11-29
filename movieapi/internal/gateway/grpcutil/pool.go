@@ -46,6 +46,7 @@ func (cp *ConnPool) GetConnection(addr string) (*grpc.ClientConn, error) {
 // newConnection creates a new grpc connection to the given service address.
 func newConnection(addr string) (*grpc.ClientConn, error) {
 	// create a new grpc client connection
+	log.Printf("creating new grpc connection to %q", addr)
 	conn, err := grpc.NewClient(
 		addr,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
