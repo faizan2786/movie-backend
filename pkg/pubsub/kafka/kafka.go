@@ -1,0 +1,242 @@
+package kafka
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/confluentinc/confluent-kafka-go/v2/kafka"
+	"github.com/faizan2786/movie-backend/pkg/pubsub"
+)
+
+const defaultBlockDuration = 5 * time.Second
+
+// compile time check for [pubsub.Broker] interface implementation
+var _ pubsub.Broker = (*Kafka)(nil)
+
+// Kafka is a [pubsub.Broker] backed by a single Kafka producer and consumer.
+//
+// It is not safe for concurrent use.
+type Kafka struct {
+	producer      *kafka.Producer
+	consumer      *kafka.Consumer
+	subscriptions map[string]bool // list of active subscriptions
+}
+
+// New creates a Kafka broker connected to brokers. consumerID is used as the
+// consumer group ID. Offsets are committed manually via [Kafka.Commit].
+func New(brokers []string, consumerID string) (*Kafka, error) {
+	// create a producer
+	pConfig := &kafka.ConfigMap{
+		"bootstrap.servers":   strings.Join(brokers, ","),
+		"go.delivery.reports": false,
+	}
+
+	p, err := kafka.NewProducer(pConfig)
+	if err != nil {
+		return nil, fmt.Errorf("NewProducer: %w", err)
+	}
+
+	// create a consumer
+	cConfig := &kafka.ConfigMap{
+		"bootstrap.servers":  strings.Join(brokers, ","),
+		"group.id":           consumerID,
+		"enable.auto.commit": false,
+		"auto.offset.reset":  "earliest",
+	}
+
+	c, err := kafka.NewConsumer(cConfig)
+	if err != nil {
+		p.Close()
+		return nil, fmt.Errorf("NewConsumer: %w", err)
+	}
+
+	return &Kafka{
+		producer:      p,
+		consumer:      c,
+		subscriptions: map[string]bool{},
+	}, nil
+}
+
+// Close implements [pubsub.Broker]. It flushes pending messages, commits
+// offsets, and releases resources.
+//
+// resources are always released, even if ctx is already done or flush or commit fails.
+func (k *Kafka) Close(ctx context.Context) error {
+	var flushErr, commitErr, closeErr error
+
+	// flush & close the producer
+	if err := k.Flush(ctx); err != nil {
+		flushErr = fmt.Errorf("flushing: %w", err)
+	}
+	k.producer.Close()
+
+	// commit & close the consumer
+	if err := k.Commit(ctx); err != nil {
+		commitErr = fmt.Errorf("committing: %w", err)
+	}
+	if err := k.consumer.Close(); err != nil {
+		closeErr = fmt.Errorf("closing consumer: %w", err)
+	}
+
+	return errors.Join(flushErr, commitErr, closeErr)
+}
+
+// Publish implements [pubsub.Broker]. The message is queued for asynchronous
+// delivery; use [Kafka.Flush] to manually flush and wait.
+//
+// Delivery reports are disabled, so a message that ultimately fails to be
+// delivered (e.g. after retries are exhausted) is dropped silently.
+func (k *Kafka) Publish(ctx context.Context, msg pubsub.Message) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return k.producer.Produce(fromBrokerMessage(&msg), nil)
+}
+
+// Flush implements [pubsub.Broker]. It blocks until all buffered messages
+// are delivered, ctx is done, or 5s pass if ctx has no deadline.
+func (k *Kafka) Flush(ctx context.Context) error {
+	timeout, err := timeoutFromContext(ctx)
+	if err != nil {
+		return err
+	}
+
+	if n := k.producer.Flush(int(timeout.Milliseconds())); n > 0 {
+		return fmt.Errorf("%d messages still unflushed", n)
+	}
+	return nil
+}
+
+// Subscribe implements [pubsub.Broker].
+func (k *Kafka) Subscribe(topic string) error {
+	if k.subscriptions[topic] {
+		return nil
+	}
+
+	// build subscription list with the existing + new topic
+	k.subscriptions[topic] = true
+	var topics []string
+	for t := range k.subscriptions {
+		topics = append(topics, t)
+	}
+
+	if err := k.consumer.SubscribeTopics(topics, nil); err != nil {
+		delete(k.subscriptions, topic)
+		return err
+	}
+	return nil
+}
+
+// Fetch implements [pubsub.Broker]. It waits for the next message until
+// ctx's deadline, or for 5s if ctx has none.
+// If no message arrives after the wait, it returns (nil, nil).
+func (k *Kafka) Fetch(ctx context.Context) (*pubsub.Message, error) {
+	timeout, err := timeoutFromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	msg, err := k.consumer.ReadMessage(timeout)
+
+	// check if the err returned due to timeout
+	if kerr, ok := errors.AsType[kafka.Error](err); ok {
+		if kerr.IsTimeout() {
+			return nil, nil
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	return toBrokerMessage(msg), nil
+}
+
+// Commit implements [pubsub.Broker].
+func (k *Kafka) Commit(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	_, err := k.consumer.Commit()
+
+	// check if the was err returned due to no messages exist to commit
+	if kerr, ok := errors.AsType[kafka.Error](err); ok {
+		if kerr.Code() == kafka.ErrNoOffset {
+			return nil
+		}
+	}
+	return err
+}
+
+// Unsubscribe implements [pubsub.Broker].
+func (k *Kafka) Unsubscribe(ctx context.Context, topic string) error {
+	if !k.subscriptions[topic] {
+		return nil
+	}
+
+	// prepare a list of remaining subscriptions
+	var topics []string
+	for t := range k.subscriptions {
+		if t == topic {
+			continue
+		}
+		topics = append(topics, t)
+	}
+
+	if len(topics) == 0 {
+		// unsubscribe from all if no topics remain
+		if err := k.consumer.Unsubscribe(); err != nil {
+			return fmt.Errorf("unsubscribe: %w", err)
+		}
+	} else {
+		// subscribe to remaining topics
+		if err := k.consumer.SubscribeTopics(topics, nil); err != nil {
+			return fmt.Errorf("subscribe remaining: %w", err)
+		}
+	}
+
+	delete(k.subscriptions, topic)
+	return nil
+}
+
+func toBrokerMessage(msg *kafka.Message) *pubsub.Message {
+	return &pubsub.Message{
+		Topic:     *msg.TopicPartition.Topic,
+		Value:     msg.Value,
+		Key:       msg.Key,
+		Timestamp: msg.Timestamp,
+	}
+}
+
+func fromBrokerMessage(msg *pubsub.Message) *kafka.Message {
+	return &kafka.Message{
+		TopicPartition: kafka.TopicPartition{Topic: &msg.Topic, Partition: kafka.PartitionAny},
+		Value:          msg.Value,
+		Key:            msg.Key,
+		Timestamp:      msg.Timestamp,
+	}
+}
+
+// timeoutFromContext returns the time remaining until ctx's deadline, or
+// defaultBlockDuration if ctx has none. If ctx is already done or its
+// deadline has passed, it returns an error.
+func timeoutFromContext(ctx context.Context) (time.Duration, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+
+	timeout := defaultBlockDuration
+
+	t, ok := ctx.Deadline()
+	if ok {
+		timeout = time.Until(t)
+	}
+
+	if timeout < 0 {
+		return 0, context.DeadlineExceeded
+	}
+	return timeout, nil
+}

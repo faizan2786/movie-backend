@@ -3,6 +3,7 @@ module github.com/faizan2786/movie-backend
 go 1.27.1
 
 require (
+	github.com/confluentinc/confluent-kafka-go/v2 v2.16.1
 	github.com/hashicorp/consul/api v1.35.0
 	github.com/stretchr/testify v1.12.1
 	google.golang.org/grpc v1.85.0
