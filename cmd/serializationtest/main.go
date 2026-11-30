@@ -41,10 +41,6 @@ func main() {
 	fmt.Printf("Size of XML message:  %d bytes\n", len(msgXML))
 	fmt.Printf("Size of Protobuf message:  %d bytes\n", len(msgPb))
 
-	// fmt.Println()
-	// fmt.Printf("Json msg:\n%s\n\n", msgJson)
-	// fmt.Printf("XML msg:\n%s\n\n", msgXML)
-	// fmt.Printf("Protobuf msg:\n%s\n", msgPb)
 }
 
 func serializeToJson(movie *Movie) []byte {
