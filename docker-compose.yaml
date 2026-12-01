@@ -1,4 +1,14 @@
+name: movie-backend
+
 services:
+  consul:
+    image: hashicorp/consul:2.1.0
+    container_name: consul
+    command: agent -server -ui -node=server-1 -bootstrap-expect=1 -client=0.0.0.0
+    ports:
+      - 8500:8500
+      - 8600:8600/udp
+
   kafka:
     image: apache/kafka:4.4.0
     container_name: kafka
@@ -18,4 +28,3 @@ services:
       KAFKA_NUM_PARTITIONS: 3
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: true
-
