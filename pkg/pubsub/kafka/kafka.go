@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -53,11 +54,32 @@ func New(brokers []string, consumerID string) (*Kafka, error) {
 		return nil, fmt.Errorf("NewConsumer: %w", err)
 	}
 
-	return &Kafka{
+	kafka := &Kafka{
 		producer:      p,
 		consumer:      c,
 		subscriptions: map[string]bool{},
-	}, nil
+	}
+
+	// listen producer event channels for Kafka errors
+	// This is required so that producer.Events() channel is drained
+	// and producer.Flush() doesn't fail due to Kafka errors from previous attempts.
+	kafka.drainProducerEvents()
+
+	return kafka, nil
+}
+
+// drainProducerEvents consumes any messages delivered on [kafka.Producer].Events() channel
+// in a separate goroutine and logs errors events.
+//
+// The goroutine exists as soon as producer is closed (i.e. [Kafka.Close] is called).
+func (k *Kafka) drainProducerEvents() {
+	go func() {
+		for e := range k.producer.Events() {
+			if err, ok := e.(kafka.Error); ok {
+				log.Printf("kafka producer error: %v", err)
+			}
+		}
+	}()
 }
 
 // Close implements [pubsub.Broker]. It flushes pending messages, commits
