@@ -5,23 +5,35 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/faizan2786/movie-backend/pkg/model"
 	"github.com/faizan2786/movie-backend/pkg/pubsub"
 	"github.com/faizan2786/movie-backend/pkg/pubsub/kafka"
 )
 
-const Topic = "test"
+const (
+	Topic           = "ratings"
+	ProducerID      = "test-producer"
+	EventVersion    = 1
+	RecordTypeMovie = "movies"
+)
 
 func main() {
-	data := []struct {
-		FirstName string
-		LastName  string
-		Age       int
-	}{
+	data := []model.RatingEvent{
 		{
-			"Faizan", "Patel", 33,
+			ProducerID: ProducerID,
+			Version:    EventVersion,
+			RecordType: RecordTypeMovie,
+			RecordID:   "the-matrix",
+			UserID:     "1",
+			Value:      8,
 		},
 		{
-			"John", "Doe", 55,
+			ProducerID: ProducerID,
+			Version:    EventVersion,
+			RecordType: RecordTypeMovie,
+			RecordID:   "star-wars-001",
+			UserID:     "2",
+			Value:      9,
 		},
 	}
 
