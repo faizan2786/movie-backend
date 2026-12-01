@@ -8,32 +8,28 @@ The repository is organized as a **multi-module Go workspace** so each service c
 
 ### Repo overview
 
-**Workspace and root module with shared code**
+```text
+movie-backend/
+├── go.work               # Go workspace: the root module + the three service modules
+├── go.mod                # root module (github.com/faizan2786/movie-backend)
+├── pkg/                  # shared code used by the backend services
+│   ├── discovery/        # service registry interface (Consul and in-memory implementations)
+│   ├── server/           # HTTP and gRPC servers with graceful shutdown
+│   └── pubsub/           # message broker interface (Kafka implementation)
+├── movieapi/             # public HTTP API service module, see movieapi/README.md
+├── metadata/             # movie metadata gRPC service module, see metadata/README.md
+├── rating/               # rating gRPC service module, see rating/README.md
+├── proto/                # .proto definitions for metadata, rating and movieapi
+├── gen/                  # Go code generated from proto/ (don't edit by hand)
+├── buf.yaml              # Buf module and lint config
+├── buf.gen.yaml          # Buf code generation config
+├── cmd/
+│   ├── ratingproducer/       # publishes sample rating events to Kafka
+│   └── serializationtest/    # compares JSON, XML and Protobuf serialised message sizes and speed
+└── docker-compose.yaml   # Infrastructure services for local development
+```
 
-- `go.work` — The Go workspace; includes the root module and the three service modules, so local changes in one module are picked up by the others.
-- `go.mod` — The root module, `github.com/faizan2786/movie-backend`, which holds the code shared by the services (`pkg/`, `gen/`) and the tools in `cmd/`.
-
-- `pkg/discovery/` — The service registry interface, with Consul and in-memory implementations and heartbeat helpers.
-- `pkg/server/` — Helpers to run HTTP and gRPC servers with graceful shutdown.
-- `pkg/pubsub/` — The message broker interface, with a Kafka implementation.
-
-**Backend Services modules** (each with its own `go.mod` and README)
-
-- `movieapi/` — The public HTTP API for the backend; see [movieapi/README.md](movieapi/README.md).
-- `metadata/` — A movie metadata service for storing and retrieving movie information; see [metadata/README.md](metadata/README.md).
-- `rating/` — A rating service for storing per-user ratings and computing the average rating for a record; see [rating/README.md](rating/README.md).
-
-**Protobuf and code generation**
-
-- `proto/` — The `.proto` definitions for `metadata`, `rating` and `movieapi`.
-- `gen/` — The Go code generated from `proto/`; don't edit it by hand.
-- `buf.yaml`, `buf.gen.yaml` — The Buf config for linting and generating code; see [Protobuf definitions](#protobuf-definitions).
-
-**Tools and local infrastructure**
-
-- `cmd/ratingproducer/` — A small program that publishes sample rating events to the `ratings` Kafka topic.
-- `cmd/serializationtest/` — An experiment that compares the size of a message encoded as JSON, XML and Protobuf.
-- `compose.yaml` — Runs Consul and Kafka for local development; see [Local infrastructure](#local-infrastructure).
+Each service module has its own `go.mod`, `main.go` and README, and an `internal/` folder for its handler, controller and repository or gateway layers.
 
 ## Backend Services
 
@@ -78,9 +74,22 @@ Once you run the local infrastructure via docker compose (see [Local Infrastruct
 - On shutdown, e.g. on `SIGINT` (Ctrl+C) or `SIGTERM`, each service deregisters its instance before draining in-flight requests.
 - In-flight requests get up to 5 seconds to finish before the remaining connections are closed, and a second Ctrl+C during shutdown forces the service to quit.
 
+## Kafka
+
+Rating events are published through the `Broker` interface defined in [pkg/pubsub](pkg/pubsub/pubsub.go). The [pkg/pubsub/kafka](pkg/pubsub/kafka/kafka.go) package implements it for Kafka using the [confluent-kafka-go](https://github.com/confluentinc/confluent-kafka-go) client:
+
+- Messages are published asynchronously; call `Flush` to wait for buffered messages to be sent or `Close` when done.
+- Consumers commit offsets manually with `Commit` and start consuming from the earliest offset when their group has no committed offset.
+
+The local broker creates topics automatically, with 3 partitions by default. To publish sample events to the `ratings` topic, start the local infrastructure and run:
+
+```sh
+go run ./cmd/ratingproducer
+```
+
 ## Local infrastructure
 
-[compose.yaml](compose.yaml) runs the infrastructure the services need for local development:
+[docker-compose.yaml](docker-compose.yaml) runs the infrastructure the services need for local development:
 
 | Container | Address                                          | Used for                                         |
 | --------- | ------------------------------------------------ | -----------------------------------------------  |
