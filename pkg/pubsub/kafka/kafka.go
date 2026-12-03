@@ -44,7 +44,7 @@ func New(brokers []string, consumerID string) (*Kafka, error) {
 	cConfig := &kafka.ConfigMap{
 		"bootstrap.servers":  strings.Join(brokers, ","),
 		"group.id":           consumerID,
-		"enable.auto.commit": false,
+		"enable.auto.commit": false, // turn OFF automatic commits in the background
 		"auto.offset.reset":  "earliest",
 	}
 
@@ -83,10 +83,22 @@ func (k *Kafka) drainProducerEvents() {
 }
 
 // Close implements [pubsub.Broker]. It flushes pending messages, commits
-// offsets, and releases resources.
+// offsets, and releases resources. Resources are always released, even if flush or commit fails.
 //
-// resources are always released, even if ctx is already done or flush or commit fails.
+// If ctx is already done when Close is called (e.g. ctx is cancelled by a shutdown
+// signal followed by a deferred Close), it is replaced with a fresh context bounded
+// by defaultBlockDuration so the final flush and commit can still run.
 func (k *Kafka) Close(ctx context.Context) error {
+
+	// since ctx is often already cancelled at shutdown,
+	// use a fresh context if the passed context is already cancelled
+	// so a final flush and commit can still run with defaultBlockDuration.
+	if ctx.Err() != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), defaultBlockDuration)
+		defer cancel()
+	}
+
 	var flushErr, commitErr, closeErr error
 
 	// flush & close the producer
