@@ -16,11 +16,17 @@ import (
 )
 
 const (
-	Topic           = "ratings"
-	ProducerID      = "test-producer"
-	ConsumerID      = "test-consumer"
+	BrokerAddr = "localhost"
+
+	Topic      = "ratings"
+	ProducerID = "test-producer"
+	ConsumerID = "test-consumer"
+
 	EventVersion    = 1
 	RecordTypeMovie = "movies"
+
+	BatchSize       = 4
+	consumerTimeout = 10
 )
 
 func main() {
@@ -31,7 +37,7 @@ func main() {
 	flag.Parse()
 
 	cID := ConsumerID // + "-" + uuid.New().String() // generate a unique consumer ID
-	k, err := kafka.New([]string{"localhost"}, cID)
+	k, err := kafka.New([]string{BrokerAddr}, cID)
 	if err != nil {
 		panic(err)
 	}
@@ -39,17 +45,22 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	context.AfterFunc(ctx, stop)
 
-	if !consume {
-		// prduce for 3 seconds
-		ctx, cancel := context.WithDeadline(ctx, time.Now().Add(3*time.Second))
+	var runErr error
+	if consume {
+		// run for max. timeoutInSeconds seconds
+		ctx, cancel := context.WithDeadline(ctx, time.Now().Add(consumerTimeout*time.Second))
 		defer cancel()
-		runProducer(ctx, k)
+		runErr = runConsumer(ctx, k)
 	} else {
-		runConsumer(ctx, k)
+		runErr = runProducer(ctx, k)
+	}
+
+	if runErr != nil {
+		log.Fatal(runErr)
 	}
 }
 
-func runProducer(ctx context.Context, broker pubsub.Broker) {
+func runProducer(ctx context.Context, broker pubsub.Broker) error {
 	// automatically call and log Close on shutdown
 	defer close(ctx, broker)
 
@@ -78,28 +89,30 @@ func runProducer(ctx context.Context, broker pubsub.Broker) {
 		msg := pubsub.Message{Topic: Topic}
 		payload, err := json.Marshal(d)
 		if err != nil {
-			panic(err)
+			return fmt.Errorf("marshalling: %w", err)
 		}
 		msg.Value = payload
 
 		// publish
 		if err := broker.Publish(ctx, msg); err != nil {
-			panic(err)
+			return fmt.Errorf("publish: %w", err)
 		}
 		count++
 	}
 
 	// flush
 	if err := broker.Flush(ctx); err != nil {
-		panic(err)
+		return fmt.Errorf("flush: %w", err)
 	}
 
 	if count > 0 {
 		log.Printf("succesfully produced %d events\n", count)
 	}
+
+	return nil
 }
 
-func runConsumer(ctx context.Context, broker pubsub.Broker) {
+func runConsumer(ctx context.Context, broker pubsub.Broker) error {
 	// automatically call and log Close on shutdown
 	defer close(ctx, broker)
 
@@ -108,15 +121,17 @@ func runConsumer(ctx context.Context, broker pubsub.Broker) {
 		panic(err)
 	}
 
+	// batch process messages before each commit
+	msgCount := 0
 	for {
 		// consume
 		msg, err := broker.Fetch(ctx)
 		if err != nil {
 			// exit cleanly - if error is due to cancelled context (meaning, shutdown is requested)
 			if ctx.Err() != nil {
-				return
+				return nil
 			}
-			panic(err)
+			return fmt.Errorf("fetch: %w", err)
 		}
 		if msg == nil {
 			continue // continue if no message was received
@@ -124,22 +139,26 @@ func runConsumer(ctx context.Context, broker pubsub.Broker) {
 
 		// process
 		fmt.Println(string(msg.Value))
+		msgCount++
 
-		// commit
-		if err := broker.Commit(ctx); err != nil {
-			// exit cleanly - if error is due to cancelled context (meaning, shutdown is requested)
-			if ctx.Err() != nil {
-				return
+		// commit once a batch is done
+		if msgCount == BatchSize {
+			msgCount = 0 // reset the count for next batch
+			if err := broker.Commit(ctx); err != nil {
+				return fmt.Errorf("marking batch for commit: %w", err)
 			}
-			panic(err)
 		}
 	}
 }
 
 // close Kafka and log any errors.
-func close(ctx context.Context, kafka pubsub.Broker) {
+func close(ctx context.Context, broker pubsub.Broker) {
+	// mark any remaining messages that were fetched but not committed
+	// (e.g  recieiving shutdown signal before an entire batch was fetched)
+	broker.Commit(ctx)
+
 	log.Printf("shutting down Kafka operations")
-	if err := kafka.Close(ctx); err != nil {
+	if err := broker.Close(ctx); err != nil {
 		log.Println(err)
 	}
 }

@@ -15,8 +15,8 @@ import (
 )
 
 const (
+	BrokerAddr = "localhost"
 	Topic      = "ratings"
-	BrokerAddr = "127.0.0.1"
 )
 
 //go:embed events.json
@@ -24,8 +24,7 @@ var fileContent []byte
 
 func main() {
 	if err := run(); err != nil {
-		log.Println(err)
-		os.Exit(1)
+		log.Fatal(err)
 	}
 }
 
