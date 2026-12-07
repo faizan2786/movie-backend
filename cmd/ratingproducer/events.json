@@ -1,0 +1,4 @@
+[
+  {"version":1,"producerID":"test-producer","recordType":"movies","recordID":"the-matrix","userID":"1","value":8},
+  {"version":1,"producerID":"test-producer","recordType":"movies","recordID":"star-wars-001","userID":"2","value":9}
+]
