@@ -12,7 +12,7 @@ import (
 	"github.com/faizan2786/movie-backend/pkg/pubsub"
 )
 
-const defaultBlockDuration = 3 * time.Second
+const maxBlockDuration = 3 * time.Second
 
 // compile time check for [pubsub.Broker] interface implementation
 var _ pubsub.Broker = (*Kafka)(nil)
@@ -98,15 +98,15 @@ func (k *Kafka) drainProducerEvents() {
 //
 // If ctx is already done when Close is called (e.g. ctx is cancelled by a shutdown
 // signal followed by a deferred Close), it is replaced with a fresh context bounded
-// by defaultBlockDuration so the final flush and commit can still run.
+// by maxBlockDuration so the final flush and commit can still run.
 func (k *Kafka) Close(ctx context.Context) error {
 
 	// since ctx is often already cancelled at shutdown,
 	// use a fresh context if the passed context is already cancelled
-	// so a final flush and commit can still run with defaultBlockDuration.
+	// so a final flush and commit can still run with maxBlockDuration.
 	if ctx.Err() != nil {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), defaultBlockDuration)
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), maxBlockDuration)
 		defer cancel()
 	}
 
@@ -232,15 +232,12 @@ func (k *Kafka) Fetch(ctx context.Context) (*pubsub.Message, error) {
 
 // Commit implements [pubsub.Broker]. It stores the offset of the message most
 // recently returned by [Kafka.Fetch], which marks it (and all earlier messages
-// in its partition) as processed. A Fetch that times out or errors does not
-// change previously marked message.
+// in its partition) for commit. A Fetch that times out or errors does not
+// change any previously marked message.
 //
 // It does not block: stored offsets are committed to the broker periodically
 // in the background, and on [Kafka.Close].
-func (k *Kafka) Commit(ctx context.Context) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
+func (k *Kafka) Commit(_ context.Context) error {
 	if k.lastMsg == nil {
 		return nil
 	}
@@ -301,22 +298,24 @@ func fromBrokerMessage(msg *pubsub.Message) *kafka.Message {
 }
 
 // timeoutFromContext returns the time remaining until ctx's deadline, or
-// defaultBlockDuration if ctx has none. If ctx is already done or its
-// deadline has passed, it returns an error.
+// maxBlockDuration if ctx has no deadline or is more than maxBlockDuration.
+// If ctx is already done or its deadline has passed, it returns an error.
 func timeoutFromContext(ctx context.Context) (time.Duration, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
 
-	timeout := defaultBlockDuration
+	timeout := maxBlockDuration
 
 	t, ok := ctx.Deadline()
 	if ok {
 		timeout = time.Until(t)
+		if timeout < 0 {
+			return 0, context.DeadlineExceeded
+		} else if timeout > maxBlockDuration {
+			timeout = maxBlockDuration
+		}
 	}
 
-	if timeout < 0 {
-		return 0, context.DeadlineExceeded
-	}
 	return timeout, nil
 }
