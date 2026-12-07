@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	BrokerAddr = "localhost"
+	BrokerAddr = "127.0.0.1" // "localhost"
 	Topic      = "ratings"
 )
 

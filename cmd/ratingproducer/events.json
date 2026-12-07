@@ -1,4 +1,18 @@
 [
   {"version":1,"producerID":"test-producer","recordType":"movies","recordID":"the-matrix","userID":"1","value":8},
-  {"version":1,"producerID":"test-producer","recordType":"movies","recordID":"star-wars-001","userID":"2","value":9}
+  {"version":1,"producerID":"test-producer","recordType":"movies","recordID":"star-wars-001","userID":"2","value":9},
+  {"version":1,"producerID":"test-producer","recordType":"movies","recordID":"the-matrix","userID":"3","value":10},
+  {"version":1,"producerID":"test-producer","recordType":"movies","recordID":"the-matrix","userID":"4","value":7},
+  {"version":1,"producerID":"test-producer","recordType":"movies","recordID":"star-wars-001","userID":"5","value":6},
+  {"version":1,"producerID":"test-producer","recordType":"movies","recordID":"inception","userID":"1","value":9},
+  {"version":1,"producerID":"test-producer","recordType":"movies","recordID":"inception","userID":"2","value":8},
+  {"version":1,"producerID":"test-producer","recordType":"movies","recordID":"inception","userID":"6","value":10},
+  {"version":1,"producerID":"test-producer","recordType":"movies","recordID":"the-godfather","userID":"3","value":10},
+  {"version":1,"producerID":"test-producer","recordType":"movies","recordID":"the-godfather","userID":"7","value":9},
+  {"version":1,"producerID":"test-producer","recordType":"movies","recordID":"interstellar","userID":"4","value":8},
+  {"version":1,"producerID":"test-producer","recordType":"movies","recordID":"interstellar","userID":"8","value":5},
+  {"version":1,"producerID":"test-producer","recordType":"movies","recordID":"pulp-fiction","userID":"5","value":7},
+  {"version":1,"producerID":"test-producer","recordType":"movies","recordID":"pulp-fiction","userID":"9","value":4},
+  {"version":1,"producerID":"test-producer","recordType":"movies","recordID":"blade-runner","userID":"6","value":3},
+  {"version":1,"producerID":"test-producer","recordType":"movies","recordID":"blade-runner","userID":"10","value":1}
 ]
