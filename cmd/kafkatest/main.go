@@ -6,8 +6,9 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"os"
+	"os/signal"
 	"time"
-	"uuid"
 
 	"github.com/faizan2786/movie-backend/pkg/model"
 	"github.com/faizan2786/movie-backend/pkg/pubsub"
@@ -15,11 +16,11 @@ import (
 )
 
 const (
-	Topic            = "ratings"
-	ProducerID       = "test-producer"
-	ConsumerIDPrerix = "test-consumer"
-	EventVersion     = 1
-	RecordTypeMovie  = "movies"
+	Topic           = "ratings"
+	ProducerID      = "test-producer"
+	ConsumerID      = "test-consumer"
+	EventVersion    = 1
+	RecordTypeMovie = "movies"
 )
 
 func main() {
@@ -29,20 +30,22 @@ func main() {
 	flag.BoolVar(&consume, "C", false, "use for consuming messages from Kafka instead of producing")
 	flag.Parse()
 
-	// generate a unique consumer ID
-	cID := ConsumerIDPrerix + "-" + uuid.New().String()
+	cID := ConsumerID // + "-" + uuid.New().String() // generate a unique consumer ID
 	k, err := kafka.New([]string{"localhost"}, cID)
 	if err != nil {
 		panic(err)
 	}
 
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	context.AfterFunc(ctx, stop)
+
 	if !consume {
 		// prduce for 3 seconds
-		ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(3*time.Second))
+		ctx, cancel := context.WithDeadline(ctx, time.Now().Add(3*time.Second))
 		defer cancel()
 		runProducer(ctx, k)
 	} else {
-		runConsumer(context.Background(), k)
+		runConsumer(ctx, k)
 	}
 }
 
@@ -69,6 +72,7 @@ func runProducer(ctx context.Context, broker pubsub.Broker) {
 		},
 	}
 
+	var count uint32
 	for _, d := range data {
 		// create a message
 		msg := pubsub.Message{Topic: Topic}
@@ -82,11 +86,16 @@ func runProducer(ctx context.Context, broker pubsub.Broker) {
 		if err := broker.Publish(ctx, msg); err != nil {
 			panic(err)
 		}
+		count++
 	}
 
 	// flush
 	if err := broker.Flush(ctx); err != nil {
 		panic(err)
+	}
+
+	if count > 0 {
+		log.Printf("succesfully produced %d events\n", count)
 	}
 }
 
@@ -103,6 +112,10 @@ func runConsumer(ctx context.Context, broker pubsub.Broker) {
 		// consume
 		msg, err := broker.Fetch(ctx)
 		if err != nil {
+			// exit cleanly - if error is due to cancelled context (meaning, shutdown is requested)
+			if ctx.Err() != nil {
+				return
+			}
 			panic(err)
 		}
 		if msg == nil {
@@ -114,6 +127,10 @@ func runConsumer(ctx context.Context, broker pubsub.Broker) {
 
 		// commit
 		if err := broker.Commit(ctx); err != nil {
+			// exit cleanly - if error is due to cancelled context (meaning, shutdown is requested)
+			if ctx.Err() != nil {
+				return
+			}
 			panic(err)
 		}
 	}
@@ -121,6 +138,7 @@ func runConsumer(ctx context.Context, broker pubsub.Broker) {
 
 // close Kafka and log any errors.
 func close(ctx context.Context, kafka pubsub.Broker) {
+	log.Printf("shutting down Kafka operations")
 	if err := kafka.Close(ctx); err != nil {
 		log.Println(err)
 	}

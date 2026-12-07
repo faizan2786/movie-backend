@@ -12,7 +12,7 @@ import (
 	"github.com/faizan2786/movie-backend/pkg/pubsub"
 )
 
-const defaultBlockDuration = 5 * time.Second
+const defaultBlockDuration = 3 * time.Second
 
 // compile time check for [pubsub.Broker] interface implementation
 var _ pubsub.Broker = (*Kafka)(nil)
@@ -136,7 +136,7 @@ func (k *Kafka) commitStored(ctx context.Context) error {
 		return err
 	}
 
-	_, err := k.consumer.Commit()
+	tp, err := k.consumer.Commit()
 
 	// ErrNoOffset means there are no stored offsets to commit
 	if kerr, ok := errors.AsType[kafka.Error](err); ok {
@@ -144,7 +144,19 @@ func (k *Kafka) commitStored(ctx context.Context) error {
 			return nil
 		}
 	}
-	return err
+
+	if err != nil {
+		return err
+	}
+
+	for _, p := range tp {
+		// skip partitions with no offsets
+		if p.Offset == kafka.OffsetInvalid {
+			continue
+		}
+		log.Printf("successfully committed offset %v for topic %q partition %d\n", p.Offset, *p.Topic, p.Partition)
+	}
+	return nil
 }
 
 // Publish implements [pubsub.Broker]. The message is queued for asynchronous
