@@ -25,8 +25,7 @@ type Kafka struct {
 	consumer      *kafka.Consumer
 	subscriptions map[string]bool // list of active subscriptions
 
-	// lastMsg is the message most recently returned by [Kafka.Fetch] whose
-	// offset has not yet been stored by [Kafka.Commit].
+	// lastMsg is the most recent message returned by [Kafka.Fetch]
 	lastMsg *kafka.Message
 }
 
@@ -37,6 +36,7 @@ func New(brokers []string, consumerID string) (*Kafka, error) {
 	// create a producer
 	pConfig := &kafka.ConfigMap{
 		"bootstrap.servers":   strings.Join(brokers, ","),
+		"enable.idempotence":  true,
 		"go.delivery.reports": false,
 	}
 
@@ -172,7 +172,7 @@ func (k *Kafka) Publish(ctx context.Context, msg pubsub.Message) error {
 }
 
 // Flush implements [pubsub.Broker]. It blocks until all buffered messages
-// are delivered, ctx is done, or 5s pass if ctx has no deadline.
+// are delivered, ctx is done, or 3s pass if ctx has no deadline.
 func (k *Kafka) Flush(ctx context.Context) error {
 	timeout, err := timeoutFromContext(ctx)
 	if err != nil {
@@ -206,7 +206,7 @@ func (k *Kafka) Subscribe(topic string) error {
 }
 
 // Fetch implements [pubsub.Broker]. It waits for the next message until
-// ctx's deadline, or for 5s if ctx has none.
+// ctx's deadline, or for 3s if ctx has none.
 // If no message arrives after the wait, it returns (nil, nil).
 func (k *Kafka) Fetch(ctx context.Context) (*pubsub.Message, error) {
 	timeout, err := timeoutFromContext(ctx)
@@ -216,12 +216,16 @@ func (k *Kafka) Fetch(ctx context.Context) (*pubsub.Message, error) {
 
 	msg, err := k.consumer.ReadMessage(timeout)
 
-	// a timeout means no message arrived before the wait ended
-	if kerr, ok := errors.AsType[kafka.Error](err); ok {
-		if kerr.IsTimeout() {
-			return nil, nil
+	// log but do not return any non-fatal Kafka errors
+	if kerr, ok := errors.AsType[kafka.Error](err); ok && !kerr.IsFatal() {
+		// a Kafka timeout error on ReadMessage indicates no new messsages were received
+		// which is not a real error
+		if !kerr.IsTimeout() {
+			log.Printf("fetch: %s", err)
 		}
+		return nil, nil
 	}
+
 	if err != nil {
 		return nil, err
 	}
@@ -307,13 +311,15 @@ func timeoutFromContext(ctx context.Context) (time.Duration, error) {
 
 	timeout := maxBlockDuration
 
-	t, ok := ctx.Deadline()
-	if ok {
-		timeout = time.Until(t)
-		if timeout < 0 {
-			return 0, context.DeadlineExceeded
-		} else if timeout > maxBlockDuration {
-			timeout = maxBlockDuration
+	if t, ok := ctx.Deadline(); ok {
+		timeout = min(time.Until(t), maxBlockDuration)
+
+		// The deadline has passed, but ctx's internal timer may not have
+		// fired yet. Hence, timeout can be 0 but ctx.Err() may still be nil.
+		// Wait for it so the error we return always matches ctx.Err().
+		if timeout <= 0 {
+			<-ctx.Done()
+			return 0, ctx.Err()
 		}
 	}
 

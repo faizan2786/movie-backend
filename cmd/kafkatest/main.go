@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	BrokerAddr = "localhost"
+	BrokerAddr = "127.0.0.1"
 
 	Topic      = "ratings"
 	ProducerID = "test-producer"
@@ -31,6 +31,13 @@ const (
 
 func main() {
 
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run() error {
+
 	var consume bool
 	flag.BoolVar(&consume, "consume", false, "use for consuming messages from Kafka instead of producing")
 	flag.BoolVar(&consume, "C", false, "use for consuming messages from Kafka instead of producing")
@@ -39,24 +46,19 @@ func main() {
 	cID := ConsumerID // + "-" + uuid.New().String() // generate a unique consumer ID
 	k, err := kafka.New([]string{BrokerAddr}, cID)
 	if err != nil {
-		panic(err)
+		return fmt.Errorf("creating Kafka client: %w", err)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	context.AfterFunc(ctx, stop)
 
-	var runErr error
 	if consume {
 		// run for max. timeoutInSeconds seconds
 		ctx, cancel := context.WithDeadline(ctx, time.Now().Add(consumerTimeout*time.Second))
 		defer cancel()
-		runErr = runConsumer(ctx, k)
+		return runConsumer(ctx, k)
 	} else {
-		runErr = runProducer(ctx, k)
-	}
-
-	if runErr != nil {
-		log.Fatal(runErr)
+		return runProducer(ctx, k)
 	}
 }
 
@@ -129,6 +131,7 @@ func runConsumer(ctx context.Context, broker pubsub.Broker) error {
 		if err != nil {
 			// exit cleanly - if error is due to cancelled context (meaning, shutdown is requested)
 			if ctx.Err() != nil {
+				log.Printf("stopping consumer: %v", context.Cause(ctx))
 				return nil
 			}
 			return fmt.Errorf("fetch: %w", err)
