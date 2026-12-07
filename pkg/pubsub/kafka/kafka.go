@@ -24,10 +24,15 @@ type Kafka struct {
 	producer      *kafka.Producer
 	consumer      *kafka.Consumer
 	subscriptions map[string]bool // list of active subscriptions
+
+	// lastMsg is the message most recently returned by [Kafka.Fetch] whose
+	// offset has not yet been stored by [Kafka.Commit].
+	lastMsg *kafka.Message
 }
 
 // New creates a Kafka broker connected to brokers. consumerID is used as the
-// consumer group ID. Offsets are committed manually via [Kafka.Commit].
+// consumer group ID. Only offsets of messages marked as processed via
+// [Kafka.Commit] are committed to the broker.
 func New(brokers []string, consumerID string) (*Kafka, error) {
 	// create a producer
 	pConfig := &kafka.ConfigMap{
@@ -42,10 +47,16 @@ func New(brokers []string, consumerID string) (*Kafka, error) {
 
 	// create a consumer
 	cConfig := &kafka.ConfigMap{
-		"bootstrap.servers":  strings.Join(brokers, ","),
-		"group.id":           consumerID,
-		"enable.auto.commit": false, // turn OFF automatic commits in the background
-		"auto.offset.reset":  "earliest",
+		"bootstrap.servers": strings.Join(brokers, ","),
+		"group.id":          consumerID,
+		"auto.offset.reset": "earliest",
+
+		// automatically commit stored offsets (periodically) in the background
+		"enable.auto.commit": true,
+
+		// don't automatically mark offsets to commit on a fetch
+		// (Commit can be called to mark them manually after processing)
+		"enable.auto.offset.store": false,
 	}
 
 	c, err := kafka.NewConsumer(cConfig)
@@ -69,9 +80,9 @@ func New(brokers []string, consumerID string) (*Kafka, error) {
 }
 
 // drainProducerEvents consumes any messages delivered on [kafka.Producer].Events() channel
-// in a separate goroutine and logs errors events.
+// in a separate goroutine and logs error events.
 //
-// The goroutine exists as soon as producer is closed (i.e. [Kafka.Close] is called).
+// The goroutine exits as soon as producer is closed (i.e. [Kafka.Close] is called).
 func (k *Kafka) drainProducerEvents() {
 	go func() {
 		for e := range k.producer.Events() {
@@ -83,7 +94,7 @@ func (k *Kafka) drainProducerEvents() {
 }
 
 // Close implements [pubsub.Broker]. It flushes pending messages, commits
-// offsets, and releases resources. Resources are always released, even if flush or commit fails.
+// offsets marked by [Kafka.Commit]. Resources are always released, even if flush or commit fails.
 //
 // If ctx is already done when Close is called (e.g. ctx is cancelled by a shutdown
 // signal followed by a deferred Close), it is replaced with a fresh context bounded
@@ -107,8 +118,8 @@ func (k *Kafka) Close(ctx context.Context) error {
 	}
 	k.producer.Close()
 
-	// commit & close the consumer
-	if err := k.Commit(ctx); err != nil {
+	// commit already-stored (marked) offsets & close the consumer
+	if err := k.commitStored(ctx); err != nil {
 		commitErr = fmt.Errorf("committing: %w", err)
 	}
 	if err := k.consumer.Close(); err != nil {
@@ -116,6 +127,24 @@ func (k *Kafka) Close(ctx context.Context) error {
 	}
 
 	return errors.Join(flushErr, commitErr, closeErr)
+}
+
+// commitStored synchronously commits offsets previously stored by [Kafka.Commit].
+// It does not store any new offsets.
+func (k *Kafka) commitStored(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	_, err := k.consumer.Commit()
+
+	// ErrNoOffset means there are no stored offsets to commit
+	if kerr, ok := errors.AsType[kafka.Error](err); ok {
+		if kerr.Code() == kafka.ErrNoOffset {
+			return nil
+		}
+	}
+	return err
 }
 
 // Publish implements [pubsub.Broker]. The message is queued for asynchronous
@@ -175,7 +204,7 @@ func (k *Kafka) Fetch(ctx context.Context) (*pubsub.Message, error) {
 
 	msg, err := k.consumer.ReadMessage(timeout)
 
-	// check if the err returned due to timeout
+	// a timeout means no message arrived before the wait ended
 	if kerr, ok := errors.AsType[kafka.Error](err); ok {
 		if kerr.IsTimeout() {
 			return nil, nil
@@ -185,24 +214,29 @@ func (k *Kafka) Fetch(ctx context.Context) (*pubsub.Message, error) {
 		return nil, err
 	}
 
+	k.lastMsg = msg
 	return toBrokerMessage(msg), nil
 }
 
-// Commit implements [pubsub.Broker].
+// Commit implements [pubsub.Broker]. It stores the offset of the message most
+// recently returned by [Kafka.Fetch], which marks it (and all earlier messages
+// in its partition) as processed. A Fetch that times out or errors does not
+// change previously marked message.
+//
+// It does not block: stored offsets are committed to the broker periodically
+// in the background, and on [Kafka.Close].
 func (k *Kafka) Commit(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-
-	_, err := k.consumer.Commit()
-
-	// check if the was err returned due to no messages exist to commit
-	if kerr, ok := errors.AsType[kafka.Error](err); ok {
-		if kerr.Code() == kafka.ErrNoOffset {
-			return nil
-		}
+	if k.lastMsg == nil {
+		return nil
 	}
-	return err
+
+	if _, err := k.consumer.StoreMessage(k.lastMsg); err != nil {
+		return fmt.Errorf("storing offset: %w", err)
+	}
+	return nil
 }
 
 // Unsubscribe implements [pubsub.Broker].
