@@ -76,10 +76,11 @@ Once you run the local infrastructure via docker compose (see [Local Infrastruct
 
 ## Kafka
 
-Rating events are published through the `Broker` interface defined in [pkg/pubsub](pkg/pubsub/pubsub.go). The [pkg/pubsub/kafka](pkg/pubsub/kafka/kafka.go) package implements it for Kafka using the [confluent-kafka-go](https://github.com/confluentinc/confluent-kafka-go) client:
+Rating events are published and consumed through the `Publisher` and `Subscriber` interfaces defined in [pkg/pubsub](pkg/pubsub/pubsub.go). The [pkg/pubsub/kafka](pkg/pubsub/kafka/kafka.go) package implements them for Kafka using the [confluent-kafka-go](https://github.com/confluentinc/confluent-kafka-go) client:
 
-- Messages are published asynchronously; call `Flush` to wait for buffered messages to be sent or `Close` when done.
-- Consumers commit offsets manually with `Commit` and start consuming from the earliest offset when their group has no committed offset.
+- A `Publisher` is safe for concurrent use, so a single instance can be shared, e.g. one per process. Messages are published asynchronously; call `Flush` to wait for buffered messages to be sent or `Close` when done.
+- A `Subscriber` is not safe for concurrent use, so use one per goroutine. To consume in parallel, run several subscribers with the same group ID, and Kafka spreads the topic partitions across them.
+- Subscribers commit offsets manually with `Commit` and start consuming from the earliest offset when their group has no committed offset.
 
 The local broker creates topics automatically, with 3 partitions by default. To publish sample events to the `ratings` topic, start the local infrastructure and run:
 

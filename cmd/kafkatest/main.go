@@ -26,11 +26,10 @@ const (
 	RecordTypeMovie = "movies"
 
 	BatchSize       = 4
-	consumerTimeout = 10
+	consumerTimeout = 100
 )
 
 func main() {
-
 	if err := run(); err != nil {
 		log.Fatal(err)
 	}
@@ -43,28 +42,32 @@ func run() error {
 	flag.BoolVar(&consume, "C", false, "use for consuming messages from Kafka instead of producing")
 	flag.Parse()
 
-	cID := ConsumerID // + "-" + uuid.New().String() // generate a unique consumer ID
-	k, err := kafka.New([]string{BrokerAddr}, cID)
-	if err != nil {
-		return fmt.Errorf("creating Kafka client: %w", err)
-	}
-
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	context.AfterFunc(ctx, stop)
 
 	if consume {
+		cID := ConsumerID // + "-" + uuid.New().String() // generate a unique consumer ID
+		sub, err := kafka.NewSubscriber([]string{BrokerAddr}, cID)
+		if err != nil {
+			return fmt.Errorf("creating Kafka subscriber: %w", err)
+		}
+
 		// run for max. timeoutInSeconds seconds
 		ctx, cancel := context.WithDeadline(ctx, time.Now().Add(consumerTimeout*time.Second))
 		defer cancel()
-		return runConsumer(ctx, k)
-	} else {
-		return runProducer(ctx, k)
+		return runConsumer(ctx, sub)
 	}
+
+	pub, err := kafka.NewPublisher([]string{BrokerAddr})
+	if err != nil {
+		return fmt.Errorf("creating Kafka publisher: %w", err)
+	}
+	return runProducer(ctx, pub)
 }
 
-func runProducer(ctx context.Context, broker pubsub.Broker) error {
+func runProducer(ctx context.Context, pub pubsub.Publisher) error {
 	// automatically call and log Close on shutdown
-	defer close(ctx, broker)
+	defer closePublisher(ctx, pub)
 
 	data := []model.RatingEvent{
 		{
@@ -96,14 +99,14 @@ func runProducer(ctx context.Context, broker pubsub.Broker) error {
 		msg.Value = payload
 
 		// publish
-		if err := broker.Publish(ctx, msg); err != nil {
+		if err := pub.Publish(ctx, msg); err != nil {
 			return fmt.Errorf("publish: %w", err)
 		}
 		count++
 	}
 
 	// flush
-	if err := broker.Flush(ctx); err != nil {
+	if err := pub.Flush(ctx); err != nil {
 		return fmt.Errorf("flush: %w", err)
 	}
 
@@ -114,12 +117,12 @@ func runProducer(ctx context.Context, broker pubsub.Broker) error {
 	return nil
 }
 
-func runConsumer(ctx context.Context, broker pubsub.Broker) error {
+func runConsumer(ctx context.Context, sub pubsub.Subscriber) error {
 	// automatically call and log Close on shutdown
-	defer close(ctx, broker)
+	defer closeSubscriber(ctx, sub)
 
 	// subscribe to a topic
-	if err := broker.Subscribe(Topic); err != nil {
+	if err := sub.Subscribe(Topic); err != nil {
 		panic(err)
 	}
 
@@ -127,7 +130,7 @@ func runConsumer(ctx context.Context, broker pubsub.Broker) error {
 	msgCount := 0
 	for {
 		// consume
-		msg, err := broker.Fetch(ctx)
+		msg, err := sub.Fetch(ctx)
 		if err != nil {
 			// exit cleanly - if error is due to cancelled context (meaning, shutdown is requested)
 			if ctx.Err() != nil {
@@ -147,21 +150,29 @@ func runConsumer(ctx context.Context, broker pubsub.Broker) error {
 		// commit once a batch is done
 		if msgCount == BatchSize {
 			msgCount = 0 // reset the count for next batch
-			if err := broker.Commit(ctx); err != nil {
+			if err := sub.Commit(ctx); err != nil {
 				return fmt.Errorf("marking batch for commit: %w", err)
 			}
 		}
 	}
 }
 
-// close Kafka and log any errors.
-func close(ctx context.Context, broker pubsub.Broker) {
-	// mark any remaining messages that were fetched but not committed
-	// (e.g  recieiving shutdown signal before an entire batch was fetched)
-	broker.Commit(ctx)
+// closePublisher closes the Kafka publisher and logs any errors.
+func closePublisher(ctx context.Context, pub pubsub.Publisher) {
+	log.Printf("shutting down Kafka publisher")
+	if err := pub.Close(ctx); err != nil {
+		log.Println(err)
+	}
+}
 
-	log.Printf("shutting down Kafka operations")
-	if err := broker.Close(ctx); err != nil {
+// closeSubscriber closes the Kafka subscriber and logs any errors.
+func closeSubscriber(ctx context.Context, sub pubsub.Subscriber) {
+	// mark any remaining messages that were fetched but not committed
+	// (e.g  receiving shutdown signal before an entire batch was fetched)
+	sub.Commit(ctx)
+
+	log.Printf("shutting down Kafka subscriber")
+	if err := sub.Close(ctx); err != nil {
 		log.Println(err)
 	}
 }

@@ -44,23 +44,23 @@ func run() error {
 		}
 	}
 
-	// create kafka client & close it on exit
-	k, err := kafka.New([]string{BrokerAddr}, "test")
+	// create kafka publisher & close it on exit
+	pub, err := kafka.NewPublisher([]string{BrokerAddr})
 	if err != nil {
-		return fmt.Errorf("creating Kafka client: %w", err)
+		return fmt.Errorf("creating kafka producer client: %w", err)
 	}
 	defer func() {
-		log.Printf("closing kafka connection")
-		if err := k.Close(context.Background()); err != nil {
+		log.Printf("closing kafka producer")
+		if err := pub.Close(context.Background()); err != nil {
 			log.Println(err)
 		}
 	}()
 
 	// run the producer
-	return runProducer(context.Background(), k, data)
+	return runProducer(context.Background(), pub, data)
 }
 
-func runProducer(ctx context.Context, broker pubsub.Broker, fileEvents []byte) error {
+func runProducer(ctx context.Context, pub pubsub.Publisher, fileEvents []byte) error {
 	events, err := parseRatingEvents(fileEvents)
 	if err != nil {
 		return fmt.Errorf("parsing events: %w", err)
@@ -76,13 +76,13 @@ func runProducer(ctx context.Context, broker pubsub.Broker, fileEvents []byte) e
 		msg.Value = payload
 
 		// publish
-		if err := broker.Publish(ctx, msg); err != nil {
+		if err := pub.Publish(ctx, msg); err != nil {
 			return fmt.Errorf("publish: %w", err)
 		}
 	}
 
 	// flush
-	if err := broker.Flush(ctx); err != nil {
+	if err := pub.Flush(ctx); err != nil {
 		return fmt.Errorf("flush: %w", err)
 	}
 
