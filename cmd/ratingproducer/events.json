@@ -13,6 +13,5 @@
   {"version":1,"producerID":"test-producer","recordType":"movies","recordID":"interstellar","userID":"8","value":5},
   {"version":1,"producerID":"test-producer","recordType":"movies","recordID":"pulp-fiction","userID":"5","value":7},
   {"version":1,"producerID":"test-producer","recordType":"movies","recordID":"pulp-fiction","userID":"9","value":4},
-  {"version":1,"producerID":"test-producer","recordType":"movies","recordID":"blade-runner","userID":"6","value":3},
-  {"version":1,"producerID":"test-producer","recordType":"movies","recordID":"blade-runner","userID":"10","value":1}
+  {"version":1,"producerID":"test-producer","recordType":"movies","recordID":"blade-runner","userID":"6","value":3}
 ]

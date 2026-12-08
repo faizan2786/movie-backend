@@ -27,9 +27,12 @@ type Publisher struct {
 // NewPublisher creates a Publisher connected to brokers.
 func NewPublisher(brokers []string) (*Publisher, error) {
 	cfg := &kafka.ConfigMap{
-		"bootstrap.servers":   strings.Join(brokers, ","),
-		"enable.idempotence":  true,
-		"go.delivery.reports": false,
+		"bootstrap.servers":  strings.Join(brokers, ","),
+		"enable.idempotence": true,
+
+		// enable message delivery reports
+		// (used to handle per message delivery errors)
+		"go.delivery.reports": true,
 	}
 
 	p, err := kafka.NewProducer(cfg)
@@ -47,14 +50,21 @@ func NewPublisher(brokers []string) (*Publisher, error) {
 }
 
 // drainEvents consumes any messages delivered on [kafka.Producer].Events() channel
-// in a separate goroutine and logs error events.
+// in a separate goroutine and logs error events and undelivered messages.
 //
 // The goroutine exits as soon as producer is closed (i.e. [Publisher.Close] is called).
 func (p *Publisher) drainEvents() {
 	go func() {
 		for e := range p.producer.Events() {
-			if err, ok := e.(kafka.Error); ok {
-				log.Printf("kafka producer error: %v", err)
+			switch ev := e.(type) {
+			case *kafka.Message:
+				// handle failed message deliveries (i.e. messages with TopicPartition.Error set)
+				if err := ev.TopicPartition.Error; err != nil {
+					log.Printf("kafka: message to topic %q not delivered: %v", *ev.TopicPartition.Topic, err)
+				}
+			case kafka.Error:
+				// handle kafka client errors
+				log.Printf("kafka producer client error: %v", ev)
 			}
 		}
 	}()
@@ -63,8 +73,8 @@ func (p *Publisher) drainEvents() {
 // Publish implements [pubsub.Publisher]. The message is queued for asynchronous
 // delivery; use [Publisher.Flush] to manually flush and wait.
 //
-// Delivery reports are disabled, so a message that ultimately fails to be
-// delivered (e.g. after retries are exhausted) is dropped silently.
+// A message that ultimately fails to be delivered (e.g. after retries are exhausted)
+// is logged internally and dropped.
 func (p *Publisher) Publish(ctx context.Context, msg pubsub.Message) error {
 	if err := ctx.Err(); err != nil {
 		return err

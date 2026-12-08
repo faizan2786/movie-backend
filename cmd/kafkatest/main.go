@@ -25,8 +25,8 @@ const (
 	EventVersion    = 1
 	RecordTypeMovie = "movies"
 
-	BatchSize       = 4
-	consumerTimeout = 100
+	consumerBatchSize = 1
+	consumerTimeout   = 100
 )
 
 func main() {
@@ -148,7 +148,7 @@ func runConsumer(ctx context.Context, sub pubsub.Subscriber) error {
 		msgCount++
 
 		// commit once a batch is done
-		if msgCount == BatchSize {
+		if msgCount == consumerBatchSize {
 			msgCount = 0 // reset the count for next batch
 			if err := sub.Commit(ctx); err != nil {
 				return fmt.Errorf("marking batch for commit: %w", err)
