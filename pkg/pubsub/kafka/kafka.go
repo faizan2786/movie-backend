@@ -12,21 +12,29 @@ import (
 	"github.com/faizan2786/movie-backend/pkg/pubsub"
 )
 
-const maxBlockDuration = 3 * time.Second
+const (
+	maxBlockDuration = 3 * time.Second
+)
 
 // compile time check for [pubsub.Broker] interface implementation
 var _ pubsub.Broker = (*Kafka)(nil)
 
+// topicPartitionKey is used as map key to store last messages by its topic-partition pair.
+type topicPartitionKey struct {
+	topic     string
+	partition int32
+}
+
 // Kafka is a [pubsub.Broker] backed by a single Kafka producer and consumer.
 //
-// It is not safe for concurrent use.
+// It is NOT safe for concurrent use.
 type Kafka struct {
 	producer      *kafka.Producer
 	consumer      *kafka.Consumer
 	subscriptions map[string]bool // list of active subscriptions
 
-	// lastMsg is the most recent message returned by [Kafka.Fetch]
-	lastMsg *kafka.Message
+	// lastMsgsByPartition is the most recent message returned by [Kafka.Fetch] per topic/partition
+	lastMsgsByPartition map[topicPartitionKey]*kafka.Message
 }
 
 // New creates a Kafka broker connected to brokers. consumerID is used as the
@@ -65,18 +73,19 @@ func New(brokers []string, consumerID string) (*Kafka, error) {
 		return nil, fmt.Errorf("NewConsumer: %w", err)
 	}
 
-	kafka := &Kafka{
-		producer:      p,
-		consumer:      c,
-		subscriptions: map[string]bool{},
+	client := &Kafka{
+		producer:            p,
+		consumer:            c,
+		subscriptions:       map[string]bool{},
+		lastMsgsByPartition: map[topicPartitionKey]*kafka.Message{},
 	}
 
-	// listen producer event channels for Kafka errors
+	// drain producer event channels
 	// This is required so that producer.Events() channel is drained
 	// and producer.Flush() doesn't fail due to Kafka errors from previous attempts.
-	kafka.drainProducerEvents()
+	client.drainProducerEvents()
 
-	return kafka, nil
+	return client, nil
 }
 
 // drainProducerEvents consumes any messages delivered on [kafka.Producer].Events() channel
@@ -185,6 +194,29 @@ func (k *Kafka) Flush(ctx context.Context) error {
 	return nil
 }
 
+// onRebalance is a [kafka.RebalanceCb] callback that handles RevokedPartitions events
+// and removes revoked partitions from lastMsgsByPartition, so [Kafka.Commit] doesn't
+// try to store offsets for partitions this consumer no longer owns.
+//
+// It is invoked by the consumer's poll loop, i.e. synchronously on the caller's
+// goroutine during [Kafka.Fetch] or [Kafka.Close], so it needs no locking as long as
+// [Kafka] is not used concurrently.
+//
+// It does not call Assign/Unassign itself; the client library does so after it returns.
+func (k *Kafka) onRebalance(_ *kafka.Consumer, ev kafka.Event) error {
+	if e, ok := ev.(kafka.RevokedPartitions); ok {
+		log.Printf("kafka: partitions revoked: %v", e.Partitions)
+
+		// loop through each revoked partition
+		// and remove it from the lastMsgsByPartition map
+		for _, tp := range e.Partitions {
+			key := getPartitionKey(tp)
+			delete(k.lastMsgsByPartition, key)
+		}
+	}
+	return nil
+}
+
 // Subscribe implements [pubsub.Broker].
 func (k *Kafka) Subscribe(topic string) error {
 	if k.subscriptions[topic] {
@@ -198,56 +230,9 @@ func (k *Kafka) Subscribe(topic string) error {
 		topics = append(topics, t)
 	}
 
-	if err := k.consumer.SubscribeTopics(topics, nil); err != nil {
+	if err := k.consumer.SubscribeTopics(topics, k.onRebalance); err != nil {
 		delete(k.subscriptions, topic)
 		return err
-	}
-	return nil
-}
-
-// Fetch implements [pubsub.Broker]. It waits for the next message until
-// ctx's deadline, or for 3s if ctx has none.
-// If no message arrives after the wait, it returns (nil, nil).
-func (k *Kafka) Fetch(ctx context.Context) (*pubsub.Message, error) {
-	timeout, err := timeoutFromContext(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	msg, err := k.consumer.ReadMessage(timeout)
-
-	// log but do not return any non-fatal Kafka errors
-	if kerr, ok := errors.AsType[kafka.Error](err); ok && !kerr.IsFatal() {
-		// a Kafka timeout error on ReadMessage indicates no new messsages were received
-		// which is not a real error
-		if !kerr.IsTimeout() {
-			log.Printf("fetch: %s", err)
-		}
-		return nil, nil
-	}
-
-	if err != nil {
-		return nil, err
-	}
-
-	k.lastMsg = msg
-	return toBrokerMessage(msg), nil
-}
-
-// Commit implements [pubsub.Broker]. It stores the offset of the message most
-// recently returned by [Kafka.Fetch], which marks it (and all earlier messages
-// in its partition) for commit. A Fetch that times out or errors does not
-// change any previously marked message.
-//
-// It does not block: stored offsets are committed to the broker periodically
-// in the background, and on [Kafka.Close].
-func (k *Kafka) Commit(_ context.Context) error {
-	if k.lastMsg == nil {
-		return nil
-	}
-
-	if _, err := k.consumer.StoreMessage(k.lastMsg); err != nil {
-		return fmt.Errorf("storing offset: %w", err)
 	}
 	return nil
 }
@@ -274,13 +259,73 @@ func (k *Kafka) Unsubscribe(ctx context.Context, topic string) error {
 		}
 	} else {
 		// subscribe to remaining topics
-		if err := k.consumer.SubscribeTopics(topics, nil); err != nil {
+		if err := k.consumer.SubscribeTopics(topics, k.onRebalance); err != nil {
 			return fmt.Errorf("subscribe remaining: %w", err)
 		}
 	}
 
 	delete(k.subscriptions, topic)
 	return nil
+}
+
+// Fetch implements [pubsub.Broker]. It waits for the next message until
+// ctx's deadline, or for 3s if ctx has none.
+// If no message arrives after the wait, it returns (nil, nil).
+func (k *Kafka) Fetch(ctx context.Context) (*pubsub.Message, error) {
+	timeout, err := timeoutFromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	msg, err := k.consumer.ReadMessage(timeout)
+
+	// log but do not return any non-fatal Kafka errors
+	if kerr, ok := errors.AsType[kafka.Error](err); ok && !kerr.IsFatal() {
+		// a Kafka timeout error on ReadMessage indicates no new messages were received
+		// which is not a real error
+		if !kerr.IsTimeout() {
+			log.Printf("fetch: %s", err)
+		}
+		return nil, nil
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	// store the message as the last message for this partition
+	key := getPartitionKey(msg.TopicPartition)
+	k.lastMsgsByPartition[key] = msg
+
+	return toBrokerMessage(msg), nil
+}
+
+// Commit implements [pubsub.Broker].
+// It stores offsets for the most recent fetched messages across all partitions.
+// This marks everything fetched since the last Commit as ready to commit.
+// A Fetch that times out or errors does not change any previously marked message.
+//
+// Messages fetched from a partition that is revoked before Commit is called
+// (e.g. by a consumer group rebalance), will be redelivered to the partition's new owner
+// (i.e. at-least-once delivery).
+//
+// If storing the offset for a partition fails, the error is returned
+// and that partition is retried on the next Commit.
+//
+// It does not block: stored offsets are committed to the broker periodically
+// in the background, and on [Kafka.Close].
+func (k *Kafka) Commit(_ context.Context) error {
+	var errs error
+	// store offsets for each partition and delete them from the map.
+	for key, msg := range k.lastMsgsByPartition {
+		if _, err := k.consumer.StoreMessage(msg); err != nil {
+			errs = errors.Join(errs, fmt.Errorf("storing offset for topic-partition %v: %w", key, err))
+			continue
+		}
+		delete(k.lastMsgsByPartition, key)
+	}
+
+	return errs
 }
 
 func toBrokerMessage(msg *kafka.Message) *pubsub.Message {
@@ -324,4 +369,17 @@ func timeoutFromContext(ctx context.Context) (time.Duration, error) {
 	}
 
 	return timeout, nil
+}
+
+// getPartitionKey returns a map key for a topic-partition pair
+func getPartitionKey(tp kafka.TopicPartition) topicPartitionKey {
+	t := ""
+	if tp.Topic != nil {
+		t = *tp.Topic
+	}
+
+	return topicPartitionKey{
+		topic:     t,
+		partition: tp.Partition,
+	}
 }
