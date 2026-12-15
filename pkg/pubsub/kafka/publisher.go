@@ -75,14 +75,14 @@ func (p *Publisher) drainEvents() {
 //
 // A message that ultimately fails to be delivered (e.g. after retries are exhausted)
 // is logged internally and dropped.
-func (p *Publisher) Publish(ctx context.Context, msg pubsub.Message) error {
+func (p *Publisher) Publish(ctx context.Context, msg *pubsub.Message) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if p.closed.Load() {
 		return pubsub.ErrPublisherClosed
 	}
-	return p.producer.Produce(fromBrokerMessage(&msg), nil)
+	return p.producer.Produce(fromBrokerMessage(msg), nil)
 }
 
 // Flush implements [pubsub.Publisher]. It blocks until all buffered messages

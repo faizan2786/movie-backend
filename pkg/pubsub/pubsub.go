@@ -23,7 +23,7 @@ type Message struct {
 type Publisher interface {
 	// Publish publishes a message to a topic asynchronously.
 	// It returns [ErrPublisherClosed] if called after Close.
-	Publish(ctx context.Context, msg Message) error
+	Publish(ctx context.Context, msg *Message) error
 
 	// Flush flushes any buffered messages to the broker. This is a blocking call.
 	// It returns [ErrPublisherClosed] if called after Close.

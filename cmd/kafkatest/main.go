@@ -109,7 +109,7 @@ func runProducer(ctx context.Context, pub pubsub.Publisher) error {
 		msg.Value = payload
 
 		// publish
-		if err := pub.Publish(ctx, msg); err != nil {
+		if err := pub.Publish(ctx, &msg); err != nil {
 			return fmt.Errorf("publish: %w", err)
 		}
 		count++

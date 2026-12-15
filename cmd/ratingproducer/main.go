@@ -68,13 +68,10 @@ func runProducer(ctx context.Context, pub pubsub.Publisher, fileEvents []byte) e
 
 	for _, e := range events {
 		// create a message
-		msg := pubsub.Message{Topic: Topic}
-		payload, err := json.Marshal(e)
+		msg, err := msgFromEvent(e)
 		if err != nil {
-			return fmt.Errorf("marshal event: %w", err)
+			return err
 		}
-		msg.Value = payload
-
 		// publish
 		if err := pub.Publish(ctx, msg); err != nil {
 			return fmt.Errorf("publish: %w", err)
@@ -101,4 +98,26 @@ func parseRatingEvents(data []byte) ([]*model.RatingEvent, error) {
 		return nil, err
 	}
 	return events, nil
+}
+
+// msgFromEvent returns a pubsub Message from a rating event.
+func msgFromEvent(e *model.RatingEvent) (*pubsub.Message, error) {
+	msg := pubsub.Message{Topic: Topic}
+
+	// set partition key
+	msg.Key = []byte(msgKey(e))
+
+	// set the value
+	payload, err := json.Marshal(e)
+	if err != nil {
+		return nil, fmt.Errorf("marshal event: %w", err)
+	}
+	msg.Value = payload
+
+	return &msg, nil
+}
+
+// msgKey returns a partition key for a given rating event.
+func msgKey(e *model.RatingEvent) string {
+	return fmt.Sprintf("%s:%s", e.RecordID, e.UserID)
 }
