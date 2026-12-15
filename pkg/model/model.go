@@ -1,10 +1,18 @@
 package model
 
+type RatingEventType string
+
+const (
+	RatingEventTypePut = RatingEventType("put")
+	RatingEventTypeDel = RatingEventType("delete")
+)
+
 // RatingEvent is an event model for ratings
 type RatingEvent struct {
 	// event metadata
-	Version    int    `json:"version"`
-	ProducerID string `json:"producerID,omitempty"`
+	Version    int             `json:"version"`
+	ProviderID string          `json:"providerID,omitempty"`
+	EventType  RatingEventType `json:"eventType"`
 
 	// rating data
 	RecordType string `json:"recordType"`

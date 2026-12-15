@@ -19,7 +19,7 @@ const (
 	BrokerAddr = "127.0.0.1" // "localhost"
 
 	Topic      = "ratings"
-	ProducerID = "test-producer"
+	ProviderID = "test-producer"
 	ConsumerID = "test-consumer"
 
 	EventVersion    = 1
@@ -71,20 +71,30 @@ func runProducer(ctx context.Context, pub pubsub.Publisher) error {
 
 	data := []model.RatingEvent{
 		{
-			ProducerID: ProducerID,
+			ProviderID: ProviderID,
 			Version:    EventVersion,
+			EventType:  model.RatingEventTypePut,
 			RecordType: RecordTypeMovie,
 			RecordID:   "the-matrix",
 			UserID:     "1",
 			Value:      8,
 		},
 		{
-			ProducerID: ProducerID,
+			ProviderID: ProviderID,
 			Version:    EventVersion,
+			EventType:  model.RatingEventTypePut,
 			RecordType: RecordTypeMovie,
 			RecordID:   "star-wars-001",
 			UserID:     "2",
 			Value:      9,
+		},
+		{
+			ProviderID: ProviderID,
+			Version:    EventVersion,
+			EventType:  model.RatingEventTypeDel,
+			RecordType: RecordTypeMovie,
+			RecordID:   "star-wars-002",
+			UserID:     "2",
 		},
 	}
 
