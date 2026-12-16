@@ -3,12 +3,13 @@ module github.com/faizan2786/movie-backend/rating
 go 1.27.1
 
 require (
-	github.com/faizan2786/movie-backend v0.4.0
+	github.com/faizan2786/movie-backend v0.10.0
 	google.golang.org/grpc v1.85.0
 )
 
 require (
 	github.com/armon/go-metrics v0.4.1 // indirect
+	github.com/confluentinc/confluent-kafka-go/v2 v2.16.1 // indirect
 	github.com/fatih/color v1.19.0 // indirect
 	github.com/go-viper/mapstructure/v2 v2.5.0 // indirect
 	github.com/hashicorp/consul/api v1.35.0 // indirect

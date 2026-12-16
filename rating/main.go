@@ -17,19 +17,28 @@ import (
 	pb "github.com/faizan2786/movie-backend/gen/ratingpb"
 	"github.com/faizan2786/movie-backend/pkg/discovery"
 	registry "github.com/faizan2786/movie-backend/pkg/discovery/consul"
+	"github.com/faizan2786/movie-backend/pkg/pubsub/kafka"
 	"github.com/faizan2786/movie-backend/pkg/server"
 
 	"github.com/faizan2786/movie-backend/rating/internal/controller"
 	grpcserver "github.com/faizan2786/movie-backend/rating/internal/handler/grpc"
+	"github.com/faizan2786/movie-backend/rating/internal/ingester"
 	"github.com/faizan2786/movie-backend/rating/internal/repository/memory"
 )
 
 const (
-	defaultPort = 8082
-
-	heartbeatInterval       = 1 * time.Second
-	deregisterTimeout       = 3 * time.Second
+	// server configs
+	defaultPort             = 8082
 	gracefulShutdownTimeout = 5 * time.Second
+
+	// service registry configs
+	heartbeatInterval = 1 * time.Second
+	deregisterTimeout = 3 * time.Second
+
+	// kafka configs
+	brokerAddr = "127.0.0.1" // "localhost"
+	topic      = "ratings"
+	groupID    = "rating-service"
 )
 
 var srvName = discovery.RatingServiceName
@@ -50,7 +59,9 @@ func run() error {
 	context.AfterFunc(ctx, stop) // stop receiving signal notifications as soon as possible (so a second Ctrl+C forces quit)
 
 	// 1) create and register a rating grpc server
-	srv := newGrpcServer()
+	db := memory.NewDB()
+	ctlr := controller.New(db)
+	srv := newGrpcServer(ctlr)
 
 	// 2) create a tcp listener at given port
 	listener, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
@@ -70,7 +81,24 @@ func run() error {
 		return fmt.Errorf("register service: %w", err)
 	}
 
-	// 4) run the grpc server with graceful shutdown
+	// 4) create a kafka consumer and subscribe to the "ratings" topic
+	subscriber, err := kafka.NewSubscriber([]string{brokerAddr}, groupID)
+	if err != nil {
+		return fmt.Errorf("create a kafka consumer: %w", err)
+	}
+	defer subscriber.Close(ctx)
+	subscriber.Subscribe(topic)
+
+	// 5) create and start an ingester
+	ingstr := ingester.New(ctlr, nil, ingester.RetryOptionsWithDefaults())
+	go func() {
+		log.Printf("starting ingester...")
+		if err := ingstr.Run(ctx, subscriber); err != nil {
+			log.Printf("ingester exited with error: %s", err)
+		}
+	}()
+
+	// 6) run the grpc server with graceful shutdown
 	deregisterFunc := func() {
 		ctx, cancel := context.WithTimeout(context.Background(), deregisterTimeout)
 		defer cancel()
@@ -80,11 +108,8 @@ func run() error {
 }
 
 // newGrpcServer initialise repo, controller, creates a new rating grpc server and registers it.
-func newGrpcServer() *grpc.Server {
-
-	db := memory.NewDB()
-	controller := controller.New(db)
-	grpcServer := grpcserver.NewServer(controller)
+func newGrpcServer(ctlr grpcserver.RatingServiceController) *grpc.Server {
+	grpcServer := grpcserver.NewServer(ctlr)
 
 	srv := grpc.NewServer()
 	pb.RegisterRatingServiceServer(srv, grpcServer)

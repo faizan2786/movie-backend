@@ -68,7 +68,7 @@ func ServeGrpc(ctx context.Context, srv *grpc.Server, l net.Listener, drainTimeo
 	// 1) start the server
 	errCh := make(chan error, 1)
 	go func() {
-		log.Printf("starting server at %s", l.Addr())
+		log.Printf("starting grpc server at %s", l.Addr())
 		errCh <- srv.Serve(l)
 	}()
 
@@ -89,7 +89,7 @@ func ServeGrpc(ctx context.Context, srv *grpc.Server, l net.Listener, drainTimeo
 	}
 
 	// 4) gracefully shutdown the server (or return after requested timeout)
-	log.Printf("shutting down server at %s", l.Addr())
+	log.Printf("shutting down grpc server at %s", l.Addr())
 	done := make(chan struct{}, 1)
 	go func() {
 		srv.GracefulStop()

@@ -68,6 +68,8 @@ func NewSubscriber(brokers []string, groupID string) (*Subscriber, error) {
 // If ctx is already done when Close is called, it is replaced with a fresh context
 // bounded by maxBlockDuration so the final commit can still run.
 func (s *Subscriber) Close(ctx context.Context) error {
+	log.Println("closing kafka consumer...")
+
 	ctx, cancel := shutdownContext(ctx)
 	defer cancel()
 

@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-const maxBlockDuration = 3 * time.Second
+const maxBlockDuration = 5 * time.Second
 
 // shutdownContext returns ctx unchanged if it is not done yet. Otherwise it returns a
 // fresh context bounded by maxBlockDuration, so final flushes and commits can still run

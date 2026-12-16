@@ -13,7 +13,7 @@ import (
 	"github.com/faizan2786/movie-backend/rating/pkg/model"
 )
 
-type RatingController interface {
+type RatingServiceController interface {
 
 	// GetRating returns average ratings for a given record type and record ID.
 	//
@@ -28,11 +28,11 @@ type RatingController interface {
 }
 
 type RatingServer struct {
-	ctlr RatingController
+	ctlr RatingServiceController
 	pb.UnimplementedRatingServiceServer
 }
 
-func NewServer(rc RatingController) *RatingServer {
+func NewServer(rc RatingServiceController) *RatingServer {
 	return &RatingServer{ctlr: rc}
 }
 

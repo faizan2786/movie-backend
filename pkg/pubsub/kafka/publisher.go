@@ -117,6 +117,8 @@ func (p *Publisher) Close(ctx context.Context) error {
 		return nil
 	}
 
+	log.Println("closing kafka producer...")
+
 	ctx, cancel := shutdownContext(ctx)
 	defer cancel()
 

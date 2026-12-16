@@ -50,7 +50,6 @@ func run() error {
 		return fmt.Errorf("creating kafka producer client: %w", err)
 	}
 	defer func() {
-		log.Printf("closing kafka producer")
 		if err := pub.Close(context.Background()); err != nil {
 			log.Println(err)
 		}
