@@ -56,7 +56,9 @@ func (c *Controller) GetMovie(ctx context.Context, id model.ID) (model.Movie, er
 		return movie, ErrInvalidID
 	}
 
-	// create a new error group
+	// create a new error group with context
+	// (a first error among the group functions will automatically cancel the returned context - i.e. gctx,
+	// causing other functions in the group to stop - if they respect context cancellation).
 	errgrp, gctx := errgroup.WithContext(ctx)
 
 	// fetch the metadata (in parallel)
@@ -87,9 +89,9 @@ func (c *Controller) GetMovie(ctx context.Context, id model.ID) (model.Movie, er
 		return nil // return no error on a successful fetch (or on an empty rating)
 	})
 
-	// wait until all fetches finish (or an error is returned)
+	// wait for all fetches to finish
 	if err := errgrp.Wait(); err != nil {
-		return movie, err
+		return movie, fmt.Errorf("GetMovie: %w", err)
 	}
 
 	return movie, nil

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -12,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/reflection"
 
@@ -83,30 +83,23 @@ func run() error {
 		return fmt.Errorf("register service: %w", err)
 	}
 
-	// 4) make error channels for async workers
-	const numWorkers = numIngestWorkers + 1
-	errCh := make(chan error, numWorkers)
-	defer close(errCh)
+	// 4) create an error group (the first worker error cancels grpCtx, stopping the others)
+	grp, grpCtx := errgroup.WithContext(ctx)
 
 	// 5) run the ingesters as async workers
 	for i := range numIngestWorkers {
-		go runIngester(ctx, i+1, ctlr, errCh)
+		grp.Go(func() error {
+			return runIngester(grpCtx, i+1, ctlr)
+		})
 	}
 
 	// 6) start the grpc server with graceful shutdown asynchronously
-	go startGrpcServer(ctx, srv, listener, deregister, errCh)
+	grp.Go(func() error {
+		return startGrpcServer(grpCtx, srv, listener, deregister)
+	})
 
-	// log worker errors as they occur
-	var errs error
-	for range numWorkers {
-		err := <-errCh
-		if err != nil {
-			log.Println(err)
-		}
-		errs = errors.Join(errs, err)
-	}
-
-	return errs
+	// 7) wait for all workers to finish
+	return grp.Wait()
 }
 
 // newGrpcServer creates a new rating grpc server and registers it.
@@ -122,14 +115,12 @@ func newGrpcServer(ctlr grpcserver.RatingServiceController) *grpc.Server {
 	return srv
 }
 
-// startGrpcServer start serving on the given grpc server using given listener.
-// On exit, it returns an error on the errCh.
+// startGrpcServer starts serving on the given grpc server using given listener.
+// It blocks until the server stops and returns nil if ctx is cancelled.
 func startGrpcServer(ctx context.Context,
 	srv *grpc.Server,
 	l net.Listener,
-	deregisterFunc func(context.Context),
-	errCh chan<- error) {
-
+	deregisterFunc func(context.Context)) error {
 	// create a de-register function with its own deadline
 	// (it will be called before the server shuts down)
 	beforeShutdown := func() {
@@ -139,37 +130,32 @@ func startGrpcServer(ctx context.Context,
 	}
 	err := server.ServeGrpc(ctx, srv, l, gracefulShutdownTimeout, beforeShutdown)
 	if err != nil {
-		errCh <- fmt.Errorf("grpc server exited with error: %w", err)
-	} else {
-		errCh <- nil
+		return fmt.Errorf("grpc server exited with error: %w", err)
 	}
+	return nil
 }
 
-// runIngester creates a kafka consumer for rating events, initialise an ingester and runs it.
-// It returns any error on the errCh.
-func runIngester(ctx context.Context, id int, ctlr ingester.RatingServiceController, errCh chan<- error) {
+// runIngester creates a kafka consumer for rating events, initialises an ingester and runs it.
+// It blocks until the ingester stops and returns nil if ctx is cancelled.
+func runIngester(ctx context.Context, id int, ctlr ingester.RatingServiceController) error {
 
 	// 1) create a kafka consumer and subscribe to the "ratings" topic
 	subscriber, err := kafka.NewSubscriber([]string{brokerAddr}, groupID)
 	if err != nil {
-		errCh <- fmt.Errorf("ingester-%d: create a kafka consumer: %w", id, err)
-		return
+		return fmt.Errorf("ingester-%d: create a kafka consumer: %w", id, err)
 	}
 	defer subscriber.Close(ctx)
 
 	if err := subscriber.Subscribe(topic); err != nil {
-		errCh <- fmt.Errorf("ingester-%d: subscribe to %q topic: %w", id, topic, err)
-		return
+		return fmt.Errorf("ingester-%d: subscribe to %q topic: %w", id, topic, err)
 	}
 
 	// 2) create and start an ingester
 	ingstr := ingester.New(ctlr, nil, ingester.RetryOptionsWithDefaults())
 
 	log.Printf("starting ingester-%d...", id)
-	err = ingstr.Run(ctx, subscriber)
-	if err != nil {
-		errCh <- fmt.Errorf("ingester-%d exited with error: %w", id, err)
-	} else {
-		errCh <- nil
+	if err := ingstr.Run(ctx, subscriber); err != nil {
+		return fmt.Errorf("ingester-%d exited with error: %w", id, err)
 	}
+	return nil
 }

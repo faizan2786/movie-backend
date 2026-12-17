@@ -69,6 +69,7 @@ func TestGetMovie_MetadataErrNotFound(t *testing.T) {
 	// call the method under test
 	_, err := c.GetMovie(t.Context(), testMovieID)
 	require.ErrorIs(t, err, controller.ErrNotFound)
+	require.ErrorContains(t, err, "GetMovie: not found")
 }
 
 func TestGetMovie_RatingErrNotFound(t *testing.T) {
