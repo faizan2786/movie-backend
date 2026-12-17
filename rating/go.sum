@@ -15,8 +15,8 @@ github.com/confluentinc/confluent-kafka-go/v2 v2.16.1 h1:/ijZ+cEblgBZFkqNbcZL28M
 github.com/confluentinc/confluent-kafka-go/v2 v2.16.1/go.mod h1:+UyluWSsEYBJE8L5ocILZIxL5sd6h+4DdEvi1qkFYO4=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
-github.com/faizan2786/movie-backend v0.10.0 h1:on/HbbtKnCv0xM3fKYkD1grrtRqPL8nVxTgQvdPeURE=
-github.com/faizan2786/movie-backend v0.10.0/go.mod h1:BjISuyM+yEmtQ4ZG+m2/hhadcqh3vKfLyPBZzRv7ng0=
+github.com/faizan2786/movie-backend v0.11.0 h1:LEJuXByXi0thUAycmJsrOotAjDoMUPn/9VwCSgLPSr0=
+github.com/faizan2786/movie-backend v0.11.0/go.mod h1:BjISuyM+yEmtQ4ZG+m2/hhadcqh3vKfLyPBZzRv7ng0=
 github.com/fatih/color v1.13.0/go.mod h1:kLAiJbzzSOZDVNGyDpeOxJ47H46qBXwg5ILebYFFOfk=
 github.com/fatih/color v1.19.0 h1:Zp3PiM21/9Ld6FzSKyL5c/BULoe/ONr9KlbYVOfG8+w=
 github.com/fatih/color v1.19.0/go.mod h1:zNk67I0ZUT1bEGsSGyCZYZNrHuTkJJB+r6Q9VuMi0LE=
