@@ -14,9 +14,6 @@ import (
 	"github.com/faizan2786/movie-backend/rating/pkg/model"
 )
 
-// emptyFetchSleep is a time to wait after an empty fetch (i.e. when a Fetch() returns no messages)
-const emptyFetchSleep = 1 * time.Second
-
 // RatingServiceController is a rating service controller for ingesting rating events.
 type RatingServiceController interface {
 	// PutRating stores user rating by its record type and ID. It replaces the existing rating.
@@ -63,6 +60,11 @@ func New(ctrl RatingServiceController, dlq DeadLetterStore, opts RetryOptions) *
 	}
 }
 
+// contextCancelled returns true if the context was cancelled by checking given error.
+func contextCancelled(ctx context.Context, err error) bool {
+	return err != nil && errors.Is(err, ctx.Err())
+}
+
 // Run consumes messages from sub until ctx is cancelled,
 // committing each one once it is processed or dead-lettered.
 //
@@ -76,7 +78,6 @@ func (i *Ingester) Run(ctx context.Context, sub pubsub.Subscriber) error {
 		}
 
 		if msg == nil {
-			time.Sleep(emptyFetchSleep)
 			continue
 		}
 
@@ -87,7 +88,9 @@ func (i *Ingester) Run(ctx context.Context, sub pubsub.Subscriber) error {
 		}
 
 		// commit
-		sub.Commit(ctx)
+		if err := sub.Commit(ctx); err != nil {
+			log.Printf("committing: %s", err)
+		}
 	}
 }
 
@@ -105,12 +108,12 @@ func (i *Ingester) process(ctx context.Context, msg *pubsub.Message) error {
 	}
 
 	// dead-letter on non-context errors
-	if !errors.Is(err, ctx.Err()) {
+	if !contextCancelled(ctx, err) {
 		if i.dlq == nil {
 			log.Printf("can not process message: %s; error=%s", msg.Value, err)
 			err = nil
 		} else {
-			log.Printf("dead-lettering message: %+v; processing_error =%s", msg, err)
+			log.Printf("dead-lettering message: %s; processing_error =%s", msg.Value, err)
 			err = i.dlq.Put(ctx, msg)
 		}
 	}
@@ -141,18 +144,27 @@ func (i *Ingester) handle(ctx context.Context, msg *pubsub.Message) error {
 
 	// store the event through the service controller (with retries)
 	for j := 0; j <= i.opts.NumRetries; j++ {
-		if err := i.ctrl.PutRating(ctx, r); err == nil {
+		if err = i.ctrl.PutRating(ctx, r); err == nil {
 			return nil
 		}
 
-		// exit, in case of permanent failures
-		if errors.Is(err, controller.ErrEmptyID) || errors.Is(err, ctx.Err()) {
-			break
+		// exit, in case of context cancellations or permanent failures
+		if contextCancelled(ctx, err) || errors.Is(err, controller.ErrEmptyID) || errors.Is(err, controller.ErrInvalidValue) {
+			return err
 		}
 
 		// on other failures, wait before next try
 		if j < i.opts.NumRetries {
-			time.Sleep(i.opts.InitialBackoff * (2 << j))
+			backoff := i.opts.InitialBackoff * (1 << j)
+			backoff = min(backoff, i.opts.MaxBackoff) // cap to max. backoff time
+
+			// wait while respecting context
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(backoff):
+				continue
+			}
 		}
 	}
 
@@ -160,12 +172,11 @@ func (i *Ingester) handle(ctx context.Context, msg *pubsub.Message) error {
 }
 
 func returnOnError(ctx context.Context, err error) error {
-	// return with no error, if context was cancelled
-	if errors.Is(err, ctx.Err()) {
+	// if context was cancelled, return no error
+	if contextCancelled(ctx, err) {
 		return nil
-	} else {
-		return err
 	}
+	return err
 }
 
 // RatingFromEvent converts [model.Rating] from given [eventmodel.RatingEvent].

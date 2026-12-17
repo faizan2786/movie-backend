@@ -110,7 +110,7 @@ func (p *Publisher) flush(ctx context.Context) error {
 // producer, even if the flush fails. Calling Close more than once has no effect.
 //
 // If ctx is already done when Close is called, it is replaced with a fresh context
-// bounded by maxBlockDuration so the final flush can still run.
+// bounded by [maxBlockDuration] so the final flush can still run.
 func (p *Publisher) Close(ctx context.Context) error {
 	// proceed only if producer is not yet closed (i.e. p.closed is false)
 	if !p.closed.CompareAndSwap(false, true) {

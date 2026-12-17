@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -36,9 +37,10 @@ const (
 	deregisterTimeout = 3 * time.Second
 
 	// kafka configs
-	brokerAddr = "127.0.0.1" // "localhost"
-	topic      = "ratings"
-	groupID    = "rating-service"
+	brokerAddr       = "127.0.0.1" // "localhost"
+	topic            = "ratings"
+	numIngestWorkers = 2                // i.e. number of kafka consumers for "ratings" topic
+	groupID          = "rating-service" // kafka consumer group id
 )
 
 var srvName = discovery.RatingServiceName
@@ -81,33 +83,33 @@ func run() error {
 		return fmt.Errorf("register service: %w", err)
 	}
 
-	// 4) create a kafka consumer and subscribe to the "ratings" topic
-	subscriber, err := kafka.NewSubscriber([]string{brokerAddr}, groupID)
-	if err != nil {
-		return fmt.Errorf("create a kafka consumer: %w", err)
-	}
-	defer subscriber.Close(ctx)
-	subscriber.Subscribe(topic)
+	// 4) make error channels for async workers
+	const numWorkers = numIngestWorkers + 1
+	errCh := make(chan error, numWorkers)
+	defer close(errCh)
 
-	// 5) create and start an ingester
-	ingstr := ingester.New(ctlr, nil, ingester.RetryOptionsWithDefaults())
-	go func() {
-		log.Printf("starting ingester...")
-		if err := ingstr.Run(ctx, subscriber); err != nil {
-			log.Printf("ingester exited with error: %s", err)
+	// 5) run the ingesters as async workers
+	for i := range numIngestWorkers {
+		go runIngester(ctx, i+1, ctlr, errCh)
+	}
+
+	// 6) start the grpc server with graceful shutdown asynchronously
+	go startGrpcServer(ctx, srv, listener, deregister, errCh)
+
+	// log worker errors as they occur
+	var errs error
+	for range numWorkers {
+		err := <-errCh
+		if err != nil {
+			log.Println(err)
 		}
-	}()
-
-	// 6) run the grpc server with graceful shutdown
-	deregisterFunc := func() {
-		ctx, cancel := context.WithTimeout(context.Background(), deregisterTimeout)
-		defer cancel()
-		deregister(ctx)
+		errs = errors.Join(errs, err)
 	}
-	return server.ServeGrpc(ctx, srv, listener, gracefulShutdownTimeout, deregisterFunc)
+
+	return errs
 }
 
-// newGrpcServer initialise repo, controller, creates a new rating grpc server and registers it.
+// newGrpcServer creates a new rating grpc server and registers it.
 func newGrpcServer(ctlr grpcserver.RatingServiceController) *grpc.Server {
 	grpcServer := grpcserver.NewServer(ctlr)
 
@@ -118,4 +120,56 @@ func newGrpcServer(ctlr grpcserver.RatingServiceController) *grpc.Server {
 	reflection.Register(srv)
 
 	return srv
+}
+
+// startGrpcServer start serving on the given grpc server using given listener.
+// On exit, it returns an error on the errCh.
+func startGrpcServer(ctx context.Context,
+	srv *grpc.Server,
+	l net.Listener,
+	deregisterFunc func(context.Context),
+	errCh chan<- error) {
+
+	// create a de-register function with its own deadline
+	// (it will be called before the server shuts down)
+	beforeShutdown := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), deregisterTimeout)
+		defer cancel()
+		deregisterFunc(ctx)
+	}
+	err := server.ServeGrpc(ctx, srv, l, gracefulShutdownTimeout, beforeShutdown)
+	if err != nil {
+		errCh <- fmt.Errorf("grpc server exited with error: %w", err)
+	} else {
+		errCh <- nil
+	}
+}
+
+// runIngester creates a kafka consumer for rating events, initialise an ingester and runs it.
+// It returns any error on the errCh.
+func runIngester(ctx context.Context, id int, ctlr ingester.RatingServiceController, errCh chan<- error) {
+
+	// 1) create a kafka consumer and subscribe to the "ratings" topic
+	subscriber, err := kafka.NewSubscriber([]string{brokerAddr}, groupID)
+	if err != nil {
+		errCh <- fmt.Errorf("ingester-%d: create a kafka consumer: %w", id, err)
+		return
+	}
+	defer subscriber.Close(ctx)
+
+	if err := subscriber.Subscribe(topic); err != nil {
+		errCh <- fmt.Errorf("ingester-%d: subscribe to %q topic: %w", id, topic, err)
+		return
+	}
+
+	// 2) create and start an ingester
+	ingstr := ingester.New(ctlr, nil, ingester.RetryOptionsWithDefaults())
+
+	log.Printf("starting ingester-%d...", id)
+	err = ingstr.Run(ctx, subscriber)
+	if err != nil {
+		errCh <- fmt.Errorf("ingester-%d exited with error: %w", id, err)
+	} else {
+		errCh <- nil
+	}
 }

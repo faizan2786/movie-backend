@@ -60,6 +60,8 @@ func ServeHttp(ctx context.Context, srv *http.Server, drainTimeout time.Duration
 // (e.g. deregister) and drains in-flight requests within drainTimeout,
 // force-closing if draining takes too long.
 //
+// It returns nil error if the context is cancelled.
+//
 // beforeShutdown is also called if the server fails to start or stops serving
 // unexpectedly, so callers can rely on it for cleanup.
 // It can be nil.

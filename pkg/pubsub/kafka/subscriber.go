@@ -66,7 +66,7 @@ func NewSubscriber(brokers []string, groupID string) (*Subscriber, error) {
 // and releases the consumer, even if the commit fails.
 //
 // If ctx is already done when Close is called, it is replaced with a fresh context
-// bounded by maxBlockDuration so the final commit can still run.
+// bounded by [maxBlockDuration] so the final commit can still run.
 func (s *Subscriber) Close(ctx context.Context) error {
 	log.Println("closing kafka consumer...")
 
@@ -191,7 +191,7 @@ func (s *Subscriber) Unsubscribe(ctx context.Context, topic string) error {
 }
 
 // Fetch implements [pubsub.Subscriber]. It waits for the next message until
-// ctx's deadline, or for 3s if ctx has none.
+// ctx's deadline, or for [maxBlockDuration] if ctx has none.
 // If no message arrives after the wait, it returns (nil, nil).
 func (s *Subscriber) Fetch(ctx context.Context) (*pubsub.Message, error) {
 	timeout, err := timeoutFromContext(ctx)
